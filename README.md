@@ -120,6 +120,9 @@ python3 windscribe_ip_changer.py \
 | `--adb-path` | Path to ADB executable | Auto-detected |
 | `--device` | Specific device ID | First authorized device |
 | `--list-devices` | List connected devices and exit | — |
+| `--connect` | `adb connect HOST[:PORT]` before other actions (repeatable) | — |
+| `--wireless` | Switch the USB device to ADB over Wi-Fi for this run | False |
+| `--wireless-port` | TCP port for `--wireless` | 5555 |
 | `--multi-device` | JSON multi-device config path | — |
 | `--servers` | JSON server list path | Built-in defaults |
 | `--wait` | Seconds to wait after connecting | 5 |
