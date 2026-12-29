@@ -20,6 +20,7 @@ python3 --version
 adb version
 python3 windscribe_ip_changer.py --list-devices
 python3 test_connection.py
+python3 -m unittest test_wireless -v
 ```
 
 ## Project Structure
@@ -27,6 +28,7 @@ python3 test_connection.py
 - `windscribe_ip_changer.py` — main CLI/library (Windscribe automation target)
 - `test_connection.py` — connection smoke test
 - `test_with_device.py` — interactive device tests
+- `test_wireless.py` — wireless ADB helper tests (no device needed)
 - `example_usage.py` — usage examples
 - `servers.json.example` / `multi_device_config.json.example` — config templates
 - `docs/` — documentation kit

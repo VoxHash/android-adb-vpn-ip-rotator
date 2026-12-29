@@ -66,6 +66,26 @@ LOCATION_NAME_MAP = {
     "kr": "South Korea",
 }
 
+DEFAULT_ADB_TCP_PORT = 5555
+
+
+def normalize_adb_address(address: str, default_port: int = DEFAULT_ADB_TCP_PORT) -> str:
+    """Return HOST:PORT for `adb connect`, adding the default port when missing."""
+    address = address.strip()
+    if ":" in address:
+        return address
+    return f"{address}:{default_port}"
+
+
+def parse_inet_address(ip_output: str) -> Optional[str]:
+    """Return the first IPv4 address from `ip -f inet addr show <iface>` output."""
+    for line in ip_output.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "inet":
+            return parts[1].split("/")[0]
+    return None
+
+
 class WindscribeIPChanger:
     """Manages Windscribe VPN connections on Android via ADB."""
     
@@ -198,6 +218,82 @@ class WindscribeIPChanger:
         except Exception as e:
             print(f"Error getting device name: {e}")
             return None
+
+    def get_wifi_ip(self) -> Optional[str]:
+        """Return the device's wlan0 IPv4 address, or None when Wi-Fi is down."""
+        try:
+            result = subprocess.run(
+                self._build_adb_command(["shell", "ip", "-f", "inet", "addr", "show", "wlan0"]),
+                capture_output=True,
+                text=True,
+                timeout=10
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            return None
+        if result.returncode != 0:
+            return None
+        return parse_inet_address(result.stdout)
+
+    def connect_wireless(self, address: str) -> tuple:
+        """Run `adb connect HOST[:PORT]`.
+
+        Returns:
+            (serial, output): serial is HOST:PORT on success, else None.
+            `adb connect` exits 0 even when it fails, so success is read from its output.
+        """
+        target = normalize_adb_address(address)
+        try:
+            result = subprocess.run(
+                [self.adb_path, "connect", target],
+                capture_output=True,
+                text=True,
+                timeout=15
+            )
+        except (subprocess.TimeoutExpired, OSError) as e:
+            return None, str(e)
+        output = (result.stdout + result.stderr).strip()
+        lowered = output.lower()
+        if "connected to" in lowered and "failed" not in lowered and "cannot" not in lowered:
+            return target, output
+        return None, output
+
+    def enable_wireless(self, port: int = DEFAULT_ADB_TCP_PORT) -> Optional[str]:
+        """Switch the USB-attached device to ADB over Wi-Fi and connect to it.
+
+        Reads the wlan0 address over USB first, because the device drops off USB
+        while adbd restarts in TCP mode. On success the changer targets the new
+        HOST:PORT serial.
+        """
+        if not self.check_adb_connection():
+            print("Error: No Android device connected via ADB")
+            return None
+        ip = self.get_wifi_ip()
+        if not ip:
+            print("Error: Device has no IPv4 address on wlan0. Join it to Wi-Fi first.")
+            return None
+        try:
+            result = subprocess.run(
+                self._build_adb_command(["tcpip", str(port)]),
+                capture_output=True,
+                text=True,
+                timeout=15
+            )
+        except (subprocess.TimeoutExpired, OSError) as e:
+            print(f"Error: adb tcpip {port} failed: {e}")
+            return None
+        if result.returncode != 0:
+            print(f"Error: adb tcpip {port} failed: {(result.stdout + result.stderr).strip()}")
+            return None
+
+        output = ""
+        for _ in range(5):
+            time.sleep(2)
+            serial, output = self.connect_wireless(f"{ip}:{port}")
+            if serial:
+                self.device_id = serial
+                return serial
+        print(f"Error: adb connect {ip}:{port} failed: {output}")
+        return None
     
     def check_windscribe_installed(self) -> bool:
         """Check if Windscribe is installed on the device (CLI or app)."""
@@ -829,6 +925,25 @@ def main():
         help="List all connected Android devices and exit"
     )
     parser.add_argument(
+        "--connect",
+        type=str,
+        action="append",
+        default=None,
+        metavar="HOST[:PORT]",
+        help="Run 'adb connect' for a Wi-Fi/LAN device before anything else (repeatable; port defaults to 5555)"
+    )
+    parser.add_argument(
+        "--wireless",
+        action="store_true",
+        help="Switch the USB device (--device or the only one attached) to ADB over Wi-Fi and use it for this run"
+    )
+    parser.add_argument(
+        "--wireless-port",
+        type=int,
+        default=DEFAULT_ADB_TCP_PORT,
+        help="TCP port for --wireless"
+    )
+    parser.add_argument(
         "--multi-device",
         type=str,
         default=None,
@@ -894,6 +1009,27 @@ def main():
     if not adb_path:
         print("Error: ADB not found. Please install ADB or specify path with --adb-path")
         sys.exit(1)
+
+    if args.connect:
+        connector = WindscribeIPChanger(adb_path=adb_path)
+        failed = False
+        for address in args.connect:
+            serial, output = connector.connect_wireless(address)
+            if serial:
+                print(f"✓ adb connect {serial}")
+            else:
+                print(f"✗ adb connect {normalize_adb_address(address)}: {output}")
+                failed = True
+        if failed:
+            sys.exit(1)
+
+    target_device = args.device
+    if args.wireless:
+        usb_changer = WindscribeIPChanger(adb_path=adb_path, device_id=args.device)
+        target_device = usb_changer.enable_wireless(args.wireless_port)
+        if not target_device:
+            sys.exit(1)
+        print(f"✓ ADB over Wi-Fi: {target_device} (the USB cable can now be unplugged)")
     
     # List devices if requested
     if args.list_devices:
@@ -950,7 +1086,7 @@ def main():
             sys.exit(1)
     
     # Single device mode
-    changer = WindscribeIPChanger(adb_path=adb_path, device_id=args.device)
+    changer = WindscribeIPChanger(adb_path=adb_path, device_id=target_device)
     
     if args.rotate:
         # Automatic rotation mode
